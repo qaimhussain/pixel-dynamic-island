@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dynamic Island</string>
+    <string name="accessibility_service_label">Dynamic Island Overlay</string>
+    <string name="accessibility_service_description">Draws a lightweight black pill overlay around the camera cutout. Does not read screen content, access the internet, or run background polling.</string>
+    <string name="notification_listener_label">Dynamic Island Media Sessions</string>
+    <string name="dream_service_label">Dynamic Island Cat</string>
+</resources>
