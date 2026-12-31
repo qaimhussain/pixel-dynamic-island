@@ -159,7 +159,7 @@ private fun applyCollarStrap(
     return Array(h) { r -> String(buf[r]) }
 }
 
-private fun bakeBitmap(grid: Array<String>, palette: DreamPalette, flipX: Boolean = false): ImageBitmap {
+private fun bakeBitmap(grid: Array<String>, palette: DreamPalette, flipX: Boolean = false): Pair<Bitmap, ImageBitmap> {
     val h = grid.size
     val w = grid[0].length
     val pixels = IntArray(w * h)
@@ -185,15 +185,16 @@ private fun bakeBitmap(grid: Array<String>, palette: DreamPalette, flipX: Boolea
     }
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     bmp.setPixels(pixels, 0, w, 0, 0, w, h)
-    return bmp.asImageBitmap()
+    return bmp to bmp.asImageBitmap()
 }
 
 /**
  * Process-wide cache baking all sprite & prop bitmaps once per (dimMode, catStyle)
- * strictly off the main thread so screen wake / dream attach never stalls UI frames.
+ * strictly off the main thread. Automatically recreates banks if missing or recycled.
  */
 internal object DreamBitmapCache {
     private val cache = ConcurrentHashMap<Pair<Boolean, CatStyle>, DreamBitmapBank>()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "DreamSpriteBaker").apply {
             isDaemon = true
@@ -201,10 +202,16 @@ internal object DreamBitmapCache {
         }
     }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-
-    fun getCached(dimMode: Boolean, catStyle: CatStyle): DreamBitmapBank? =
-        cache[dimMode to catStyle]
+    fun getCached(dimMode: Boolean, catStyle: CatStyle): DreamBitmapBank? {
+        val key = dimMode to catStyle
+        val existing = cache[key]
+        if (existing != null && !existing.isValid()) {
+            android.util.Log.w("PixelCat", "DREAM_CACHE_RECYCLED dim=$dimMode style=${catStyle.name}; evicting")
+            cache.remove(key, existing)
+            return null
+        }
+        return existing
+    }
 
     fun preloadAsync(
         dimMode: Boolean,
@@ -212,13 +219,16 @@ internal object DreamBitmapCache {
         onReady: ((DreamBitmapBank) -> Unit)? = null,
     ) {
         val key = dimMode to catStyle
-        val existing = cache[key]
+        val existing = getCached(dimMode, catStyle)
         if (existing != null) {
             onReady?.let { cb -> mainHandler.post { cb(existing) } }
             return
         }
         executor.execute {
-            val built = cache.computeIfAbsent(key) { DreamBitmapBank(dimMode, catStyle) }
+            val current = getCached(dimMode, catStyle)
+            val built = current ?: DreamBitmapBank(dimMode, catStyle).also {
+                cache[key] = it
+            }
             onReady?.let { cb -> mainHandler.post { cb(built) } }
         }
     }
@@ -227,6 +237,15 @@ internal object DreamBitmapCache {
 internal class DreamBitmapBank(dimMode: Boolean, catStyle: CatStyle) {
     private val p = dreamPalette(dimMode)
     private val isFemale = catStyle == CatStyle.FEMALE
+    private val trackedBitmaps = mutableListOf<Bitmap>()
+
+    private fun bakeTracked(grid: Array<String>, flipX: Boolean = false): ImageBitmap {
+        val (bmp, img) = bakeBitmap(grid, p, flipX)
+        trackedBitmaps.add(bmp)
+        return img
+    }
+
+    fun isValid(): Boolean = trackedBitmaps.all { !it.isRecycled }
 
     private fun resolveGrid(entry: SpriteWithBow): Array<String> =
         if (isFemale) applyCollarStrap(entry.grid, entry.bowCol, entry.bowRow) else entry.grid
@@ -235,8 +254,8 @@ internal class DreamBitmapBank(dimMode: Boolean, catStyle: CatStyle) {
         frames: List<SpriteWithBow>,
         withFlip: Boolean = false,
     ): Pair<List<ImageBitmap>, List<ImageBitmap>> {
-        val normal = frames.map { bakeBitmap(resolveGrid(it), p, flipX = false) }
-        val flipped = if (withFlip) frames.map { bakeBitmap(resolveGrid(it), p, flipX = true) } else emptyList()
+        val normal = frames.map { bakeTracked(resolveGrid(it), flipX = false) }
+        val flipped = if (withFlip) frames.map { bakeTracked(resolveGrid(it), flipX = true) } else emptyList()
         return normal to flipped
     }
 
@@ -263,15 +282,15 @@ internal class DreamBitmapBank(dimMode: Boolean, catStyle: CatStyle) {
     val vibePawTap: ImageBitmap
 
     // Pixelated props at exact same scale.
-    val ball: ImageBitmap = bakeBitmap(BALL_SPRITE, p)
-    val fishBowlBg: ImageBitmap = bakeBitmap(FISH_BOWL_BG, p)
-    val bowlFrontRim: ImageBitmap = bakeBitmap(FISH_BOWL_FRONT_RIM, p)
-    val fishRight: List<ImageBitmap> = listOf(bakeBitmap(FISH_RIGHT_0, p), bakeBitmap(FISH_RIGHT_1, p))
-    val fishLeft: List<ImageBitmap> = listOf(bakeBitmap(FISH_LEFT_0, p), bakeBitmap(FISH_LEFT_1, p))
-    val splashFrames: List<ImageBitmap> = SPLASH_FRAMES.map { bakeBitmap(it, p) }
-    val boxFront: ImageBitmap = bakeBitmap(BOX_FRONT, p)
-    val cushionFrames: List<ImageBitmap> = CUSHION_FRAMES.map { bakeBitmap(it, p) }
-    val pixelZ: ImageBitmap = bakeBitmap(PIXEL_Z, p)
+    val ball: ImageBitmap = bakeTracked(BALL_SPRITE)
+    val fishBowlBg: ImageBitmap = bakeTracked(FISH_BOWL_BG)
+    val bowlFrontRim: ImageBitmap = bakeTracked(FISH_BOWL_FRONT_RIM)
+    val fishRight: List<ImageBitmap> = listOf(bakeTracked(FISH_RIGHT_0), bakeTracked(FISH_RIGHT_1))
+    val fishLeft: List<ImageBitmap> = listOf(bakeTracked(FISH_LEFT_0), bakeTracked(FISH_LEFT_1))
+    val splashFrames: List<ImageBitmap> = SPLASH_FRAMES.map { bakeTracked(it) }
+    val boxFront: ImageBitmap = bakeTracked(BOX_FRONT)
+    val cushionFrames: List<ImageBitmap> = CUSHION_FRAMES.map { bakeTracked(it) }
+    val pixelZ: ImageBitmap = bakeTracked(PIXEL_Z)
 
     init {
         val walkPair = bakeList(WALK_ACTION_FRAMES, withFlip = true)
@@ -290,18 +309,18 @@ internal class DreamBitmapBank(dimMode: Boolean, catStyle: CatStyle) {
         rollRight = rollPair.first
         rollLeft = rollPair.second
 
-        fishWatch = FISH_WATCH_ACTION_FRAMES.map { bakeBitmap(resolveGrid(it), p) }
-        pawDip = PAW_DIP_ACTION_FRAMES.map { bakeBitmap(resolveGrid(it), p) }
-        boxFrames = BOX_ACTION_FRAMES.map { entry -> entry?.let { bakeBitmap(resolveGrid(it), p) } }
-        stretch = STRETCH_ACTION_FRAMES.map { bakeBitmap(resolveGrid(it), p) }
-        lickPaw = LICK_PAW_ACTION_FRAMES.map { bakeBitmap(resolveGrid(it), p) }
-        sleep = SLEEP_ACTION_FRAMES.map { bakeBitmap(resolveGrid(it), p) }
+        fishWatch = FISH_WATCH_ACTION_FRAMES.map { bakeTracked(resolveGrid(it)) }
+        pawDip = PAW_DIP_ACTION_FRAMES.map { bakeTracked(resolveGrid(it)) }
+        boxFrames = BOX_ACTION_FRAMES.map { entry -> entry?.let { bakeTracked(resolveGrid(it)) } }
+        stretch = STRETCH_ACTION_FRAMES.map { bakeTracked(resolveGrid(it)) }
+        lickPaw = LICK_PAW_ACTION_FRAMES.map { bakeTracked(resolveGrid(it)) }
+        sleep = SLEEP_ACTION_FRAMES.map { bakeTracked(resolveGrid(it)) }
 
-        vibeIdle = bakeBitmap(resolveGrid(SpriteWithBow(SIT_WATCH_IDLE, 21, 13)), p)
-        vibeBlink = bakeBitmap(resolveGrid(SpriteWithBow(SIT_BLINK, 21, 13)), p)
-        vibeNod = bakeBitmap(resolveGrid(SpriteWithBow(VIBE_NOD_GRID, 21, 14)), p)
-        vibeTail = bakeBitmap(resolveGrid(SpriteWithBow(VIBE_TAIL_GRID, 21, 13)), p)
-        vibePawTap = bakeBitmap(resolveGrid(SpriteWithBow(VIBE_PAW_TAP_GRID, 21, 13)), p)
+        vibeIdle = bakeTracked(resolveGrid(SpriteWithBow(SIT_WATCH_IDLE, 21, 13)))
+        vibeBlink = bakeTracked(resolveGrid(SpriteWithBow(SIT_BLINK, 21, 13)))
+        vibeNod = bakeTracked(resolveGrid(SpriteWithBow(VIBE_NOD_GRID, 21, 14)))
+        vibeTail = bakeTracked(resolveGrid(SpriteWithBow(VIBE_TAIL_GRID, 21, 13)))
+        vibePawTap = bakeTracked(resolveGrid(SpriteWithBow(VIBE_PAW_TAP_GRID, 21, 13)))
     }
 }
 
@@ -1481,14 +1500,15 @@ fun DreamPixelCat(
     val bankState = remember(dimMode, catStyle) {
         androidx.compose.runtime.mutableStateOf(DreamBitmapCache.getCached(dimMode, catStyle))
     }
-    LaunchedEffect(dimMode, catStyle) {
-        if (bankState.value == null) {
+    LaunchedEffect(dimMode, catStyle, active) {
+        val current = bankState.value
+        if (current == null || !current.isValid()) {
             DreamBitmapCache.preloadAsync(dimMode, catStyle) { baked ->
                 bankState.value = baked
             }
         }
     }
-    val bank = bankState.value
+    val bank = bankState.value?.takeIf { it.isValid() }
     val state = remember {
         DreamCatState().apply {
             val initial = forcedScene ?: DreamCatScene.BALL

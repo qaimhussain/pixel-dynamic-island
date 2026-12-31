@@ -1,5 +1,6 @@
 package com.example.dynamicisland
 
+import android.util.Log
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -36,18 +37,36 @@ private const val BALL_PX = 3
  * Default OFF: when false, no composable drawing, timers, or animations run.
  */
 object PixelCatController {
+    private const val TAG = "PixelCat"
+
     var enabled by mutableStateOf(false)
         private set
 
     var catStyle by mutableStateOf(CatStyle.MALE)
         private set
 
+    private var lastDecisionLog: String? = null
+
     fun applyEnabled(value: Boolean) {
+        if (enabled != value) {
+            Log.d(TAG, "TOGGLE enabled=$value style=${catStyle.name}")
+        }
         enabled = value
     }
 
     fun applyStyle(style: CatStyle) {
+        if (catStyle != style) {
+            Log.d(TAG, "STYLE style=${style.name} enabled=$enabled")
+        }
         catStyle = style
+    }
+
+    fun logVisibility(visible: Boolean, reason: String, details: String) {
+        val line = "${if (visible) "SHOW" else "HIDE"} reason=$reason $details"
+        if (line != lastDecisionLog) {
+            lastDecisionLog = line
+            Log.d(TAG, line)
+        }
     }
 }
 
@@ -214,7 +233,9 @@ fun PixelCatSprite(
     height: Dp = 15.dp,
     maxFps: Int = 30,
 ) {
-    val visible = !isHidden && isScreenOn
+    // Keep cat visible whenever allowed by toggle/state; gate animation strictly on screen+unlock.
+    val visible = !isHidden && PixelCatController.enabled
+    val canAnimate = visible && isScreenOn
     val scene = remember { CatSceneState() }
 
     val bodyColor = if (dimMode) Color(0xFF4F4F56) else Color(0xFFEAEAEF)
@@ -222,7 +243,25 @@ fun PixelCatSprite(
     val ballColor = if (dimMode) Color(0xFF3E3E45) else Color(0xFFA8A8B2)
     val bowPinkColor = if (dimMode) Color(0xFF9E5A72) else Color(0xFFF28FB0)
     val bowKnotColor = if (dimMode) Color(0xFF7A4056) else Color(0xFFC86486)
-    val isFemale = PixelCatController.catStyle == CatStyle.FEMALE
+    val catStyle = PixelCatController.catStyle
+    val isFemale = catStyle == CatStyle.FEMALE
+
+    LaunchedEffect(visible, canAnimate, isPlaying, isHidden, catStyle) {
+        val reason = when {
+            !PixelCatController.enabled -> "toggle_off"
+            isHidden -> "island_hidden"
+            !canAnimate -> "show_static_locked_or_screen_off"
+            isPlaying -> "show_playing"
+            else -> "show_paused_sleeping"
+        }
+        PixelCatController.logVisibility(
+            visible = visible,
+            reason = reason,
+            details = "toggle=${PixelCatController.enabled} style=${catStyle.name} " +
+                "media=${if (isPlaying) "playing" else "paused"} screenActive=$isScreenOn " +
+                "isHidden=$isHidden",
+        )
+    }
 
     val visibilitySpring = spring<Float>(
         dampingRatio = 0.8f,
@@ -239,11 +278,17 @@ fun PixelCatSprite(
         label = "pixelCatScale"
     )
 
-    val shouldPlay = isPlaying
+    val shouldPlay = isPlaying && canAnimate
 
-    // Action picker (event/state-driven, no constant shaking).
-    LaunchedEffect(shouldPlay, visible) {
-        if (!visible) return@LaunchedEffect
+    // Action picker (stops completely when locked, screen off, or hidden).
+    LaunchedEffect(shouldPlay, canAnimate) {
+        if (!canAnimate) {
+            scene.action = CatAction.SLEEP
+            scene.frameIndex = 0
+            scene.catJumpY = 0f
+            scene.ballVelX = 0f
+            return@LaunchedEffect
+        }
         if (!shouldPlay) {
             scene.action = CatAction.SLEEP
             scene.frameIndex = 0
@@ -296,9 +341,9 @@ fun PixelCatSprite(
         }
     }
 
-    // Smooth physics & frame ticker (capped at maxFps; stops completely when screen is off or hidden).
-    LaunchedEffect(shouldPlay, visible, maxFps) {
-        if (!visible) return@LaunchedEffect
+    // Smooth physics & frame ticker (strictly off when locked, screen off, or hidden).
+    LaunchedEffect(shouldPlay, canAnimate, maxFps) {
+        if (!canAnimate) return@LaunchedEffect
         val frameDelayMs = if (shouldPlay) {
             (1000L / maxFps.coerceIn(8, 30))
         } else {
@@ -381,12 +426,16 @@ fun PixelCatSprite(
                 STAND_FRAMES[scene.frameIndex.coerceIn(0, STAND_FRAMES.lastIndex)]
         }
 
-        val pixelSize = (size.height / SPRITE_H).coerceAtLeast(1f)
+        // Fit strictly inside BOTH width and height with vertical headroom so jumps never clip outside pill bounds.
+        val pixelSize = minOf(size.height / SPRITE_H, size.width / SPRITE_W).coerceAtLeast(1f)
         val catDrawW = pixelSize * SPRITE_W
+        val catDrawH = pixelSize * SPRITE_H
         val maxCatStartX = (size.width - catDrawW).coerceAtLeast(0f)
         val catStartX = floor(maxCatStartX * scene.catX.coerceIn(0f, 1f))
-        val jumpLiftPx = floor(scene.catJumpY * pixelSize * 2.2f)
-        val catStartY = floor((size.height - pixelSize * SPRITE_H) - jumpLiftPx)
+        val availableHeadroom = (size.height - catDrawH).coerceAtLeast(0f)
+        val maxJumpPx = maxOf(availableHeadroom, pixelSize * 1.0f)
+        val jumpLiftPx = floor(scene.catJumpY * maxJumpPx).coerceIn(0f, availableHeadroom.coerceAtLeast(0f))
+        val catStartY = floor((size.height - catDrawH) - jumpLiftPx).coerceAtLeast(0f)
         val rectSize = Size(pixelSize + 0.5f, pixelSize + 0.5f)
 
         // Draw crisp pixel cat silhouette + 2 dark eyes (no outlines, no background).

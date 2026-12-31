@@ -97,11 +97,13 @@ fun CompactMediaContent(
     val artSize = (idleHeight - 6.dp).coerceIn(14.dp, 28.dp)
     val eqHeight = (idleHeight - 10.dp).coerceIn(10.dp, 18.dp)
     val eqWidth = (eqHeight * 1.2f).coerceIn(12.dp, 22.dp)
+    val showCat = PixelCatController.enabled
 
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 6.dp),
+            // Extra right padding keeps the pixel cat safely inside the pill's rounded end curve.
+            .padding(start = 6.dp, end = if (showCat) 10.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -111,13 +113,13 @@ fun CompactMediaContent(
             size = artSize,
             shape = CircleShape,
         )
-        if (PixelCatController.enabled) {
+        if (showCat) {
             PixelCatSprite(
                 isPlaying = media.isPlaying,
                 isScreenOn = isScreenOn,
                 isHidden = isHidden,
                 width = 30.dp,
-                height = (idleHeight - 10.dp).coerceIn(12.dp, 18.dp),
+                height = (idleHeight - 8.dp).coerceIn(12.dp, 20.dp),
             )
         } else {
             EqualizerBars(

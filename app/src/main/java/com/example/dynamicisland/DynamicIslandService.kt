@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlin.math.roundToInt
@@ -137,6 +138,8 @@ class DynamicIslandService :
                     isScreenOn = true
                     mainHandler.removeCallbacks(deferredSyncRunnable)
                     mainHandler.post(deferredSyncRunnable)
+                    // One delayed recheck catches Pixel 8 face unlock clearing keyguard slightly after SCREEN_ON.
+                    mainHandler.postDelayed(deferredSyncRunnable, 250L)
                 }
 
                 Intent.ACTION_USER_PRESENT,
@@ -146,6 +149,10 @@ class DynamicIslandService :
                     IslandStateController.markUnlocked(true)
                     if (intent.action == Intent.ACTION_USER_PRESENT && IslandStateController.isDreaming) {
                         IslandStateController.markDreaming(false)
+                    }
+                    // Retry DataStore observation after Direct Boot unlock so persisted cat toggle is always loaded.
+                    if (intent.action == Intent.ACTION_USER_UNLOCKED) {
+                        runCatching { observeSettings() }.onFailure { Log.e(TAG, "observeSettings retry failed", it) }
                     }
                     mainHandler.removeCallbacks(deferredSyncRunnable)
                     mainHandler.post(deferredSyncRunnable)
@@ -217,7 +224,11 @@ class DynamicIslandService :
         liveSettingsJob?.cancel()
 
         dataStoreJob = PillSettingsRepository.dataStoreFlow(this)
-            .onEach { persisted -> PillSettingsRepository.pushLive(persisted) }
+            .catch { err -> Log.e("PixelCat", "DATASTORE flow error (will retry on unlock)", err) }
+            .onEach { persisted ->
+                Log.d("PixelCat", "DATASTORE emit enablePixelCat=${persisted.enablePixelCat} style=${persisted.catStyle.name}")
+                PillSettingsRepository.pushLive(persisted)
+            }
             .launchIn(serviceScope)
 
         liveSettingsJob = PillSettingsRepository.liveSettings
@@ -235,8 +246,8 @@ class DynamicIslandService :
         dreamingJob = IslandStateController.dreamingFlow
             .onEach { dreaming ->
                 Log.d(TAG, "Dream state changed: dreaming=$dreaming")
-                updateDrawWindowFlagsOnly()
-                updateTouchWindowLayout()
+                // Recompute fresh visibility & flags immediately when screen saver starts or stops.
+                updateWindowVisibilityAndFlagsOnly()
             }
             .launchIn(serviceScope)
     }

@@ -95,6 +95,37 @@ fun DynamicIslandPill(
         }
     }
 
+    // Log every island cat show/hide decision with exact reason.
+    val catToggle = PixelCatController.enabled
+    val catStyle = PixelCatController.catStyle
+    val winner = IslandStateController.activeFeature
+    val mediaPlaying = content?.media?.isPlaying
+    LaunchedEffect(catToggle, catStyle, state, winner, mediaPlaying, isHidden, isScreenOn) {
+        val visible = catToggle &&
+            !isHidden &&
+            state == IslandState.COMPACT &&
+            winner == IslandFeature.MUSIC &&
+            content?.media != null
+        val reason = when {
+            !catToggle -> "toggle_off"
+            isHidden -> "island_hidden"
+            state == IslandState.IDLE || content == null -> "idle_no_content"
+            state == IslandState.EXPANDED -> "expanded"
+            winner != IslandFeature.MUSIC -> "higher_priority:$winner"
+            content.media == null -> "no_media"
+            !isScreenOn -> "show_static_screen_locked"
+            mediaPlaying == true -> "show_playing"
+            else -> "show_paused"
+        }
+        PixelCatController.logVisibility(
+            visible = visible,
+            reason = reason,
+            details = "toggle=$catToggle style=${catStyle.name} state=${state.name} " +
+                "winner=${winner.name} media=${if (mediaPlaying == null) "none" else if (mediaPlaying) "playing" else "paused"} " +
+                "screenActive=$isScreenOn hidden=$isHidden",
+        )
+    }
+
     if (isHidden) {
         return
     }

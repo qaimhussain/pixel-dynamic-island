@@ -6,3 +6,11 @@ app/release.keystore
 build/
 app/build/
 .idea/
+ .gradle/
+build/
+.idea/
+local.properties
+*.jks
+*.keystore
+keystore.properties
+*.apk
